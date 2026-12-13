@@ -43,6 +43,7 @@ public final class ConfigurationWindowController: NSWindowController, NSTableVie
   private var occurrencePicker = NSPopUpButton()
   private var occurrenceRow = NSStackView()
   private var calendarConverted = false
+  private var countLabel = NSTextField(labelWithString: "")
   private var errorLabel = NSTextField(wrappingLabelWithString: "")
   private var equivalentLabel = NSTextField(wrappingLabelWithString: "")
   private var saveButton = NSButton(), addButton = NSButton(), deleteButton = NSButton()
@@ -50,7 +51,7 @@ public final class ConfigurationWindowController: NSWindowController, NSTableVie
   private var preview = CountdownContentView()
   private var refreshing = false
   private var pendingFormError: Error?
-  private var invalidText: [String: String] = [:]
+  private var invalidText: [UUID: [String: String]] = [:]
   private let previewTimer = TimerLifetime()
   private var l: Localization {
     Localization(
@@ -101,10 +102,11 @@ public final class ConfigurationWindowController: NSWindowController, NSTableVie
     columns.spacing = 18
     let left = vertical(spacing: 12)
     left.addArrangedSubview(sectionTitle(.targets))
-    let count = NSTextField(labelWithString: l.text(.sorted, draft.value.events.count))
-    count.font = .systemFont(ofSize: 11)
-    count.textColor = .secondaryLabelColor
-    left.addArrangedSubview(count)
+    countLabel = NSTextField(labelWithString: l.text(.sorted, draft.value.events.count))
+    countLabel.font = .systemFont(ofSize: 11)
+    countLabel.textColor = .secondaryLabelColor
+    countLabel.setAccessibilityIdentifier("eventCount")
+    left.addArrangedSubview(countLabel)
     if table.tableColumns.isEmpty {
       table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("event")))
     }
@@ -393,18 +395,24 @@ public final class ConfigurationWindowController: NSWindowController, NSTableVie
       occurrenceRow.isHidden = true
       titleField.stringValue = ""
       yearField.stringValue = ""
+      hourField.stringValue = ""
+      minuteField.stringValue = ""
+      secondField.stringValue = ""
       monthPicker.removeAllItems()
       dayPicker.removeAllItems()
+      zonePicker.removeAllItems()
+      occurrencePicker.removeAllItems()
       equivalentLabel.stringValue = ""
       pendingFormError = nil
       updateStatus()
       return
     }
-    titleField.stringValue = invalidText["title"] ?? event.title
-    yearField.stringValue = invalidText["year"] ?? String(event.input.year)
-    hourField.stringValue = invalidText["hour"] ?? String(format: "%02d", event.input.hour)
-    minuteField.stringValue = invalidText["minute"] ?? String(format: "%02d", event.input.minute)
-    secondField.stringValue = invalidText["second"] ?? String(format: "%02d", event.input.second)
+    let eventInvalid = invalidText[event.id] ?? [:]
+    titleField.stringValue = eventInvalid["title"] ?? event.title
+    yearField.stringValue = eventInvalid["year"] ?? String(event.input.year)
+    hourField.stringValue = eventInvalid["hour"] ?? String(format: "%02d", event.input.hour)
+    minuteField.stringValue = eventInvalid["minute"] ?? String(format: "%02d", event.input.minute)
+    secondField.stringValue = eventInvalid["second"] ?? String(format: "%02d", event.input.second)
     calendarPicker.selectItem(at: event.input.calendar == .gregorian ? 0 : 1)
     refreshTimeZones()
     refreshDateOptions(input: event.input)
@@ -479,13 +487,18 @@ public final class ConfigurationWindowController: NSWindowController, NSTableVie
     name.font = .systemFont(ofSize: 12, weight: .medium)
     name.lineBreakMode = .byTruncatingTail
     cell.textField = name
-    let date = NSTextField(labelWithString: l.gregorianDate(e).components(separatedBy: " · ")[0])
+    let isValid = (try? service.resolve(e.input)) != nil
+    let dateText = isValid ? l.gregorianDate(e).components(separatedBy: " · ")[0] : "—"
+    let date = NSTextField(labelWithString: dateText)
     date.font = .systemFont(ofSize: 10)
     date.textColor = .secondaryLabelColor
     date.lineBreakMode = .byTruncatingTail
-    let status = NSTextField(
-      labelWithString: l.text(e.input.calendar == .chinese ? .lunar : .gregorian)
-        + " · " + l.text(e.resolvedTimestamp > Date().timeIntervalSince1970 ? .upcoming : .expired))
+    let statusText =
+      l.text(e.input.calendar == .chinese ? .lunar : .gregorian)
+      + (isValid
+        ? " · " + l.text(e.resolvedTimestamp > Date().timeIntervalSince1970 ? .upcoming : .expired)
+        : "")
+    let status = NSTextField(labelWithString: statusText)
     status.font = .systemFont(ofSize: 10)
     status.textColor = .secondaryLabelColor
     let stack = vertical(spacing: 4)
@@ -509,7 +522,6 @@ public final class ConfigurationWindowController: NSWindowController, NSTableVie
     selectedID = events.indices.contains(table.selectedRow) ? events[table.selectedRow].id : nil
     pendingFormError = nil
     calendarConverted = false
-    invalidText = [:]
     populateEditor()
     updatePreview()
   }
@@ -522,6 +534,7 @@ public final class ConfigurationWindowController: NSWindowController, NSTableVie
       table.deselectAll(nil)
     }
     refreshing = false
+    countLabel.stringValue = l.text(.sorted, draft.value.events.count)
     addButton.isEnabled = draft.value.events.count < 5 && loadError == nil
     deleteButton.isEnabled = selectedID != nil && loadError == nil
   }
@@ -553,20 +566,28 @@ public final class ConfigurationWindowController: NSWindowController, NSTableVie
   public func controlTextDidChange(_ obj: Notification) {
     if obj.object as? NSSearchField === zoneSearch { refreshTimeZones() } else { dateChanged() }
   }
+  private func parseNumericField(
+    _ field: NSTextField, key: String, invalid: inout [String: String]
+  ) -> Int {
+    let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let value = Int(trimmed) { return value }
+    invalid[key] = field.stringValue
+    return -1
+  }
   @objc private func dateChanged() {
     guard !refreshing, let event else { return }
     calendarConverted = false
     var input = event.input
-    invalidText = [:]
-    for (key, field) in [
-      ("year", yearField), ("hour", hourField), ("minute", minuteField), ("second", secondField),
-    ] {
-      if Int(field.stringValue) == nil { invalidText[key] = field.stringValue }
+    var eventInvalid: [String: String] = [:]
+    input.year = parseNumericField(yearField, key: "year", invalid: &eventInvalid)
+    input.hour = parseNumericField(hourField, key: "hour", invalid: &eventInvalid)
+    input.minute = parseNumericField(minuteField, key: "minute", invalid: &eventInvalid)
+    input.second = parseNumericField(secondField, key: "second", invalid: &eventInvalid)
+    if eventInvalid.isEmpty {
+      invalidText.removeValue(forKey: event.id)
+    } else {
+      invalidText[event.id] = eventInvalid
     }
-    input.year = Int(yearField.stringValue) ?? -1
-    input.hour = Int(hourField.stringValue) ?? -1
-    input.minute = Int(minuteField.stringValue) ?? -1
-    input.second = Int(secondField.stringValue) ?? -1
     let month = (monthPicker.selectedItem?.representedObject as? String ?? "0:false").split(
       separator: ":")
     input.month = Int(month.first ?? "0") ?? 0
@@ -606,20 +627,25 @@ public final class ConfigurationWindowController: NSWindowController, NSTableVie
       selectedID = try draft.add()
       calendarConverted = false
       pendingFormError = nil
-      invalidText = [:]
-      buildWindow()
+      populateEditor()
+      reloadTable()
+      updatePreview()
     } catch {
       pendingFormError = error
       updateStatus()
     }
   }
   @objc public func deleteEvent() {
-    if let id = selectedID { draft.delete(id: id) }
+    if let id = selectedID {
+      draft.delete(id: id)
+      invalidText.removeValue(forKey: id)
+    }
     selectedID = draft.value.sortedEvents.first?.id
     pendingFormError = nil
     calendarConverted = false
-    invalidText = [:]
-    buildWindow()
+    populateEditor()
+    reloadTable()
+    updatePreview()
   }
   @objc private func languageChanged() {
     draft.setLanguage(LanguagePreference.allCases[languagePicker.indexOfSelectedItem])
@@ -643,9 +669,12 @@ public final class ConfigurationWindowController: NSWindowController, NSTableVie
     errorLabel.textColor =
       error != nil ? .systemOrange : calendarConverted ? .systemGreen : .secondaryLabelColor
     errorLabel.isHidden = errorLabel.stringValue.isEmpty
-    equivalentLabel.isHidden = event?.input.calendar != .chinese
+    let selectedEventValid = event.map { (try? service.resolve($0.input)) != nil } ?? false
+    let showEquivalent = event?.input.calendar == .chinese && selectedEventValid
+    equivalentLabel.isHidden = !showEquivalent
     saveButton.isEnabled = error == nil
-    equivalentLabel.stringValue = event.map { l.text(.equivalent, l.gregorianDate($0)) } ?? ""
+    equivalentLabel.stringValue =
+      showEquivalent ? (event.map { l.text(.equivalent, l.gregorianDate($0)) } ?? "") : ""
     layoutSettingsContent()
   }
   private func validationError() -> Error? {
@@ -665,6 +694,7 @@ public final class ConfigurationWindowController: NSWindowController, NSTableVie
     loadError = nil
     pendingFormError = nil
     calendarConverted = false
+    invalidText = [:]
     draft = DraftConfiguration(Configuration())
     selectedID = nil
     buildWindow()
