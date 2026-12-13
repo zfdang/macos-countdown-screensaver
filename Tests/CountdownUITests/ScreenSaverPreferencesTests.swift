@@ -113,4 +113,76 @@ final class ScreenSaverPreferencesTests: XCTestCase {
     }
     XCTAssertEqual(saver.content.configuration, changed)
   }
+  /// Overrides host detection only for the synchronous initializer call, so a
+  /// concurrent test cannot observe the mutated static across an `await`.
+  @MainActor private func makeSaver(
+    frame: NSRect, isPreview: Bool, asScreenSaverHost: Bool
+  ) throws -> CountdownScreenSaverView {
+    let original = CountdownScreenSaverView.isScreenSaverHost
+    defer { CountdownScreenSaverView.isScreenSaverHost = original }
+    CountdownScreenSaverView.isScreenSaverHost = { asScreenSaverHost }
+    return try XCTUnwrap(CountdownScreenSaverView(frame: frame, isPreview: isPreview))
+  }
+  /// Waits until the distributed notice has actually been delivered, instead of
+  /// sleeping a fixed interval that can elapse before delivery on a busy runner.
+  @MainActor private func awaitWillStopDelivery() async throws {
+    var delivered = false
+    let token = DistributedNotificationCenter.default().addObserver(
+      forName: CountdownScreenSaverView.screenSaverWillStop, object: nil, queue: nil,
+      using: { _ in delivered = true })
+    defer { DistributedNotificationCenter.default().removeObserver(token) }
+    DistributedNotificationCenter.default().postNotificationName(
+      CountdownScreenSaverView.screenSaverWillStop, object: nil, userInfo: nil,
+      deliverImmediately: true)
+    let deadline = Date().addingTimeInterval(2)
+    while !delivered && Date() < deadline {
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    XCTAssertTrue(delivered, "the distributed willstop notice must be delivered")
+  }
+  @MainActor func testFullSizeSaverStopsAndTerminatesHostOnWillStop() async throws {
+    _ = NSApplication.shared
+    let saver = try makeSaver(
+      frame: NSRect(x: 0, y: 0, width: 1000, height: 650), isPreview: false,
+      asScreenSaverHost: true)
+    var terminated = false
+    var animatingAtTermination: Bool?
+    saver.terminateHost = { [weak saver] in
+      animatingAtTermination = saver?.isAnimating
+      terminated = true
+    }
+    saver.startAnimation()
+    XCTAssertTrue(saver.isAnimating)
+    try await awaitWillStopDelivery()
+    let deadline = Date().addingTimeInterval(2)
+    while !terminated && Date() < deadline {
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    XCTAssertTrue(terminated, "willstop must terminate the full-screen host")
+    XCTAssertEqual(animatingAtTermination, false, "willstop must stop animation before exit")
+  }
+  @MainActor func testNonHostProcessIgnoresWillStop() async throws {
+    _ = NSApplication.shared
+    let saver = try makeSaver(
+      frame: NSRect(x: 0, y: 0, width: 1000, height: 650), isPreview: false,
+      asScreenSaverHost: false)
+    var terminated = false
+    saver.terminateHost = { terminated = true }
+    saver.startAnimation()
+    try await awaitWillStopDelivery()
+    XCTAssertFalse(terminated, "non-host views must not register the machine-wide notice")
+    saver.stopAnimation()
+  }
+  @MainActor func testPreviewSaverIgnoresWillStop() async throws {
+    _ = NSApplication.shared
+    let saver = try makeSaver(
+      frame: NSRect(x: 0, y: 0, width: 320, height: 240), isPreview: true,
+      asScreenSaverHost: true)
+    var terminated = false
+    saver.terminateHost = { terminated = true }
+    saver.startAnimation()
+    try await awaitWillStopDelivery()
+    XCTAssertFalse(terminated, "preview mode must not terminate its host")
+    saver.stopAnimation()
+  }
 }
