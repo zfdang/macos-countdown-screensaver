@@ -55,7 +55,8 @@ import ScreenSaver
       store = ConfigurationStore(backend: ScreenSaverDefaultsBackend(defaults: defaults))
     } else {
       store = ConfigurationStore(
-        backend: DefaultsBackend(defaults: UserDefaults(suiteName: Self.preferencesDomain)!))
+        backend: DefaultsBackend(
+          defaults: UserDefaults(suiteName: Self.preferencesDomain) ?? .standard))
     }
     animationTimeInterval = 1
     content.previewMode = isPreview

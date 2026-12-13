@@ -604,5 +604,101 @@ final class InterfaceTests: XCTestCase {
       }
     }
   }
+  func testInvalidLunarInputHidesStaleEquivalentLabel() async throws {
+    await MainActor.run {
+      let c = controller()
+      c.addEvent()
+      let calendar: NSPopUpButton = find("calendar", in: c.window!.contentView!)
+      select(calendar, 1)
+      let equivalent: NSTextField = find("equivalent", in: c.window!.contentView!)
+      XCTAssertFalse(equivalent.isHidden)
+      XCTAssertFalse(equivalent.stringValue.isEmpty)
+      edit("hour", "24", c)
+      XCTAssertTrue(equivalent.isHidden)
+      XCTAssertEqual(equivalent.stringValue, "")
+      edit("hour", "09", c)
+      XCTAssertFalse(equivalent.isHidden)
+      XCTAssertFalse(equivalent.stringValue.isEmpty)
+      edit("year", "abc", c)
+      XCTAssertTrue(equivalent.isHidden)
+      XCTAssertEqual(equivalent.stringValue, "")
+      c.cancelPressed()
+    }
+  }
+  func testSwitchingEventsPreservesInvalidTextPerEvent() async throws {
+    try await MainActor.run {
+      let c = controller()
+      c.addEvent()
+      c.addEvent()
+      let table: NSTableView = find("eventList", in: c.window!.contentView!)
+      table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+      c.tableViewSelectionDidChange(
+        Notification(name: NSTableView.selectionDidChangeNotification, object: table))
+      edit("year", "abc", c)
+      table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+      c.tableViewSelectionDidChange(
+        Notification(name: NSTableView.selectionDidChangeNotification, object: table))
+      table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+      c.tableViewSelectionDidChange(
+        Notification(name: NSTableView.selectionDidChangeNotification, object: table))
+      let year: NSTextField = find("year", in: c.window!.contentView!)
+      XCTAssertEqual(year.stringValue, "abc")
+      XCTAssertThrowsError(try c.saveDraft())
+      c.cancelPressed()
+    }
+  }
+  func testWhitespacePaddedNumericFieldsParseCleanly() async throws {
+    try await MainActor.run {
+      let c = controller()
+      c.addEvent()
+      edit("year", " 2027 ", c)
+      edit("hour", " 08 ", c)
+      edit("minute", " 30 ", c)
+      edit("second", " 05 ", c)
+      let saved = try c.saveDraft()
+      XCTAssertEqual(saved.events[0].input.year, 2027)
+      XCTAssertEqual(saved.events[0].input.hour, 8)
+      XCTAssertEqual(saved.events[0].input.minute, 30)
+      XCTAssertEqual(saved.events[0].input.second, 5)
+    }
+  }
+  func testAddAndDeleteEventPreserveControlsWithoutRebuildingWindow() async throws {
+    await MainActor.run {
+      let c = controller()
+      c.addEvent()
+      let content = c.window!.contentView!
+      let search: NSSearchField = find("searchTimeZones", in: content)
+      let countLabel: NSTextField = find("eventCount", in: content)
+      search.stringValue = "Tokyo"
+      c.addEvent()
+      let searchAfterAdd: NSSearchField = find("searchTimeZones", in: content)
+      XCTAssertTrue(searchAfterAdd === search)
+      XCTAssertEqual(searchAfterAdd.stringValue, "Tokyo")
+      XCTAssertTrue(countLabel.stringValue.contains("2"))
+      c.deleteEvent()
+      let searchAfterDelete: NSSearchField = find("searchTimeZones", in: content)
+      XCTAssertTrue(searchAfterDelete === search)
+      XCTAssertTrue(countLabel.stringValue.contains("1"))
+      c.deleteEvent()
+      let hour: NSTextField = find("hour", in: content)
+      XCTAssertEqual(hour.stringValue, "")
+      XCTAssertFalse(hour.isEnabled)
+      c.cancelPressed()
+    }
+  }
+  func testPreviewWindowUsesLocalizedInitialTitle() async throws {
+    try await MainActor.run {
+      let backend = TestBackend()
+      var config = Configuration()
+      config.languagePreference = .zhHans
+      _ = try ConfigurationStore(backend: backend).save(config)
+      let delegate = PreviewApplicationDelegate(
+        store: ConfigurationStore(backend: backend), terminateAfterLastWindowClosed: false)
+      delegate.applicationDidFinishLaunching(
+        Notification(name: NSApplication.didFinishLaunchingNotification))
+      XCTAssertEqual(delegate.window.title, "倒计时预览")
+      delegate.window.performClose(nil)
+    }
+  }
 
 }

@@ -24,20 +24,20 @@ public final class PreviewApplicationDelegate: NSObject, NSApplicationDelegate, 
     // Swift owns this window; AppKit must not release it behind the strong reference.
     window.isReleasedWhenClosed = false
     window.delegate = self
-    window.title = "Countdown Preview"
     let frame = NSRect(x: 0, y: 0, width: 1000, height: 610)
     saver =
       store.map { CountdownScreenSaverView(frame: frame, isPreview: true, store: $0)! }
       ?? CountdownScreenSaverView(frame: frame, isPreview: true)!
     saver.autoresizingMask = [.width, .height]
+    let initialLocalization = Localization(
+      preference: saver.content.configuration.languagePreference,
+      preferredLanguages: SystemLanguages.preferred)
+    window.title = initialLocalization.text(.preview)
     let root = NSView()
     window.contentView = root
     root.addSubview(saver)
     let options = NSButton(
-      title: Localization(
-        preference: saver.content.configuration.languagePreference,
-        preferredLanguages: SystemLanguages.preferred
-      ).text(.options), target: self, action: #selector(showOptions))
+      title: initialLocalization.text(.options), target: self, action: #selector(showOptions))
     options.frame = NSRect(x: 20, y: 615, width: 130, height: 28)
     options.autoresizingMask = [.minYMargin]
     options.setAccessibilityIdentifier("options")
