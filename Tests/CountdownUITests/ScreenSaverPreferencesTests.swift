@@ -147,8 +147,8 @@ final class ScreenSaverPreferencesTests: XCTestCase {
       asScreenSaverHost: true)
     var terminated = false
     var animatingAtTermination: Bool?
-    saver.terminateHost = {
-      animatingAtTermination = saver.isAnimating
+    saver.terminateHost = { [weak saver] in
+      animatingAtTermination = saver?.isAnimating
       terminated = true
     }
     saver.startAnimation()
