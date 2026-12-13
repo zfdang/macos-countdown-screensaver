@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import ScreenSaver
 
 #if SWIFT_PACKAGE
@@ -10,7 +11,16 @@ import ScreenSaver
   public static let preferencesDomain = "com.zfdang.CountdownScreenSaver"
   public static let configurationChanged = Notification.Name(
     "com.zfdang.CountdownScreenSaver.configurationChanged")
+  /// Posted by the system when the screensaver is being dismissed. On macOS
+  /// Sonoma and later the compatibility host stops calling `stopAnimation()`
+  /// (Apple FB13041503), leaving the view animating on an invisible window and
+  /// accumulating GPU backing stores across activations. Observing this notice
+  /// and terminating the host is the workaround used by XScreenSaver/Aerial.
+  public static let screenSaverWillStop = Notification.Name("com.apple.screensaver.willstop")
   public let content = CountdownContentView()
+  /// Terminates the screensaver host so its GPU resources are reclaimed.
+  /// Overridable in tests/preview so the process under test is not killed.
+  public var terminateHost: () -> Void = { exit(0) }
   private var store: ConfigurationStore!
   private var controller: ConfigurationWindowController?
   private var lastPoll: TimeInterval = -.infinity
@@ -46,12 +56,24 @@ import ScreenSaver
       self, selector: #selector(settingsChanged), name: Self.configurationChanged, object: nil)
     NSWorkspace.shared.notificationCenter.addObserver(
       self, selector: #selector(resumed), name: NSWorkspace.didWakeNotification, object: nil)
+    // The full-screen host never calls stopAnimation() on Sonoma+, so dismissing
+    // the saver leaves this view alive and rendering. Preview uses a normal app
+    // delegate that stops cleanly, so it must not terminate its host here.
+    if !isPreview {
+      DistributedNotificationCenter.default().addObserver(
+        self, selector: #selector(screenSaverWillStop),
+        name: Self.screenSaverWillStop, object: nil)
+    }
   }
   deinit {
     DistributedNotificationCenter.default().removeObserver(self)
     NSWorkspace.shared.notificationCenter.removeObserver(self)
   }
   @objc private func settingsChanged() { reloadConfiguration() }
+  @objc private func screenSaverWillStop() {
+    stopAnimation()
+    terminateHost()
+  }
   @objc private func resumed() {
     content.reset()
     reloadConfiguration()

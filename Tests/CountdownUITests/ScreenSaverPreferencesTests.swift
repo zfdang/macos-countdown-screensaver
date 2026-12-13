@@ -113,4 +113,38 @@ final class ScreenSaverPreferencesTests: XCTestCase {
     }
     XCTAssertEqual(saver.content.configuration, changed)
   }
+  @MainActor func testFullSizeSaverStopsAndTerminatesHostOnWillStop() async throws {
+    _ = NSApplication.shared
+    let saver = try XCTUnwrap(
+      CountdownScreenSaverView(
+        frame: NSRect(x: 0, y: 0, width: 1000, height: 650), isPreview: false))
+    var terminated = false
+    saver.terminateHost = { terminated = true }
+    saver.startAnimation()
+    XCTAssertTrue(saver.isAnimating)
+    DistributedNotificationCenter.default().postNotificationName(
+      CountdownScreenSaverView.screenSaverWillStop, object: nil, userInfo: nil,
+      deliverImmediately: true)
+    let deadline = Date().addingTimeInterval(2)
+    while !terminated && Date() < deadline {
+      try await Task.sleep(nanoseconds: 10_000_000)
+    }
+    XCTAssertTrue(terminated, "willstop must terminate the full-screen host")
+    XCTAssertFalse(saver.isAnimating, "willstop must stop the animation before exit")
+  }
+  @MainActor func testPreviewSaverIgnoresWillStop() async throws {
+    _ = NSApplication.shared
+    let saver = try XCTUnwrap(
+      CountdownScreenSaverView(
+        frame: NSRect(x: 0, y: 0, width: 320, height: 240), isPreview: true))
+    var terminated = false
+    saver.terminateHost = { terminated = true }
+    saver.startAnimation()
+    DistributedNotificationCenter.default().postNotificationName(
+      CountdownScreenSaverView.screenSaverWillStop, object: nil, userInfo: nil,
+      deliverImmediately: true)
+    try await Task.sleep(nanoseconds: 200_000_000)
+    XCTAssertFalse(terminated, "preview mode must not terminate its host")
+    saver.stopAnimation()
+  }
 }
